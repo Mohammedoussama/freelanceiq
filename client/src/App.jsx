@@ -1,269 +1,552 @@
-import { useState } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 
-const EXPERIENCE_LEVELS = [
-  { label: 'Just starting', value: 'beginner' },
-  { label: '1–3 years', value: 'mid' },
-  { label: '3–5 years', value: 'senior' },
-  { label: '5+ years', value: 'expert' },
-];
+// ═══════════════════════════════════════════════════════════════════════
+// PIXEL GRID — deterministic so it never flickers on re-render
+// ═══════════════════════════════════════════════════════════════════════
+const COLS = 52;
+const ROWS = 26;
 
-const ACCENT = '#6C63FF';
+function sr(n) {                              // seeded random [0,1)
+  const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+  return x - Math.floor(x);
+}
 
-function Spinner() {
+const GRID = (() => {
+  const out = [];
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const i = r * COLS + c;
+      // organic wave boundary — roughly 60 % down
+      const boundary =
+        ROWS * 0.62
+        + Math.sin(c * 0.23) * 2.6
+        + Math.cos(c * 0.10) * 4.2
+        + Math.sin(c * 0.052 + 1.3) * 2.1;
+      const dist = r - boundary;
+      const r1 = sr(i), r2 = sr(i + 9999);
+      let dark;
+      if      (dist >  4.5) dark = r2 > 0.05;   // mostly black, rare white speck
+      else if (dist < -4.5) dark = r2 < 0.05;   // mostly light, rare black speck
+      else                  dark = r1 > 0.5 - dist * 0.065; // jagged boundary zone
+      const num = (!dark && sr(i + 300) < 0.10)
+        ? (sr(i + 400) < 0.65 ? '1' : '2') : '';
+      out.push({ r, c, dark, num });
+    }
+  }
+  return out;
+})();
+
+// ═══════════════════════════════════════════════════════════════════════
+// CANVAS — draws the pixel grid; animates on phase change
+// ═══════════════════════════════════════════════════════════════════════
+function PixelCanvas({ phase }) {
+  const ref    = useRef(null);
+  const rafRef = useRef(null);
+  const t0     = useRef(performance.now());
+  const phRef  = useRef(phase);
+
+  useEffect(() => {
+    phRef.current = phase;
+    t0.current = performance.now();
+  }, [phase]);
+
+  const render = useCallback((now) => {
+    const canvas = ref.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    const W = canvas.width, H = canvas.height;
+    const cw = W / COLS, ch = H / ROWS;
+    const elapsed = now - t0.current;
+    const ph = phRef.current;
+
+    // background
+    ctx.fillStyle = '#E9E9E9';
+    ctx.fillRect(0, 0, W, H);
+
+    GRID.forEach(({ r, c, dark, num }) => {
+      let alpha = 1;
+
+      if (ph === 'dissolving') {
+        // wave: top-right dissolves first → bottom-left last
+        const norm = (1 - c / COLS) * 0.58 + (r / ROWS) * 0.42;
+        alpha = 1 - Math.max(0, Math.min(1, (elapsed / 750 - norm) / 0.38));
+      } else if (ph === 'loading') {
+        // boundary cells pulse
+        const b = ROWS * 0.62 + Math.sin(c * 0.23) * 2.6 + Math.cos(c * 0.10) * 4.2;
+        if (Math.abs(r - b) < 5)
+          alpha = dark
+            ? 0.55 + 0.45 * ((Math.sin(elapsed / 280 - c * 0.18) + 1) / 2)
+            : 1;
+      }
+
+      if (dark && alpha > 0.01) {
+        ctx.fillStyle = `rgba(8,8,8,${alpha.toFixed(3)})`;
+        ctx.fillRect(
+          Math.round(c * cw) + 0.5, Math.round(r * ch) + 0.5,
+          Math.round(cw) - 1,       Math.round(ch) - 1
+        );
+      }
+      if (num && alpha > 0.15) {
+        ctx.fillStyle = `rgba(128,128,128,${(alpha * 0.85).toFixed(3)})`;
+        ctx.font = `${Math.round(ch * 0.38)}px "Courier New"`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(num, c * cw + cw / 2, r * ch + ch / 2);
+      }
+    });
+
+    // During dissolve: card-shaped bright boxes assemble from the cubes
+    if (ph === 'dissolving') {
+      const t = elapsed / 1050;
+      if (t > 0.35) {
+        const a = Math.min(1, (t - 0.35) / 0.4);
+        const cards = [
+          { x: 0.03, y: 0.20, w: 0.43, h: 0.23 },
+          { x: 0.03, y: 0.46, w: 0.13, h: 0.21 },
+          { x: 0.18, y: 0.46, w: 0.13, h: 0.21 },
+          { x: 0.33, y: 0.46, w: 0.13, h: 0.21 },
+          { x: 0.50, y: 0.20, w: 0.46, h: 0.53 },
+        ];
+        cards.forEach(({ x, y, w, h }) => {
+          const oy = 88; // header offset px
+          const rx = x * W, ry = y * H + oy, rw = w * W, rh = h * H;
+          ctx.fillStyle = `rgba(255,255,255,${(a * 0.82).toFixed(3)})`;
+          ctx.fillRect(rx, ry, rw, rh);
+          ctx.strokeStyle = `rgba(0,0,0,${(a * 0.12).toFixed(3)})`;
+          ctx.lineWidth = 1;
+          ctx.strokeRect(rx + 0.5, ry + 0.5, rw - 1, rh - 1);
+        });
+      }
+    }
+
+    rafRef.current = requestAnimationFrame(render);
+  }, []);
+
+  // keep canvas sized to viewport
+  useEffect(() => {
+    const canvas = ref.current;
+    const fit = () => { canvas.width = window.innerWidth; canvas.height = window.innerHeight; };
+    fit();
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, []);
+
+  useEffect(() => {
+    if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    rafRef.current = requestAnimationFrame(render);
+    return () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); };
+  }, [render, phase]);
+
   return (
-    <svg className="animate-spin h-4 w-4" viewBox="0 0 24 24" fill="none">
-      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-    </svg>
+    <canvas
+      ref={ref}
+      style={{
+        position: 'fixed', inset: 0, zIndex: 0,
+        width: '100%', height: '100%',
+        pointerEvents: 'none',
+        opacity: phase === 'results' ? 0 : 1,
+        transition: 'opacity 0.45s ease',
+      }}
+    />
   );
 }
 
-function ComplexityBadge({ complexity }) {
-  const styles = {
-    Low: 'bg-green-100 text-green-800',
-    Medium: 'bg-yellow-100 text-yellow-800',
-    High: 'bg-red-100 text-red-800',
-  };
+// ═══════════════════════════════════════════════════════════════════════
+// LOGO  (matches picture 2 — stacked pages icon + monospace type)
+// ═══════════════════════════════════════════════════════════════════════
+function Logo() {
   return (
-    <span className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold ${styles[complexity] ?? 'bg-gray-100 text-gray-700'}`}>
-      {complexity} complexity
-    </span>
-  );
-}
-
-function StatCard({ label, value, accent }) {
-  return (
-    <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-5 text-center flex flex-col gap-1">
-      <p className="text-xs font-medium text-gray-400 uppercase tracking-wide">{label}</p>
-      <p className={`text-2xl font-bold ${accent ? '' : 'text-gray-900'}`} style={accent ? { color: ACCENT } : {}}>
-        {value}
-      </p>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+      <svg width="46" height="46" viewBox="0 0 46 46" fill="none">
+        {/* three stacked pages, back to front */}
+        <rect x="12" y="18" width="28" height="22" rx="1.5" fill="#111" />
+        <rect x="8"  y="13" width="28" height="22" rx="1.5" fill="#2d2d2d" />
+        <rect x="4"  y="8"  width="28" height="22" rx="1.5" fill="#404040" />
+        {/* ruled lines on front page */}
+        <rect x="8"  y="14" width="14" height="2"   rx="1"    fill="#717171" />
+        <rect x="8"  y="19" width="20" height="1.5" rx=".75"  fill="#5e5e5e" />
+        <rect x="8"  y="23" width="18" height="1.5" rx=".75"  fill="#5e5e5e" />
+        <rect x="8"  y="27" width="19" height="1.5" rx=".75"  fill="#5e5e5e" />
+      </svg>
+      <div>
+        <div style={{
+          fontFamily: '"Courier New", Courier, monospace',
+          fontWeight: 700,
+          letterSpacing: '0.22em',
+          textTransform: 'uppercase',
+          fontSize: '1rem',
+          color: '#000',
+          lineHeight: 1.15,
+        }}>
+          FreelanceIQ
+        </div>
+        <div style={{ fontSize: '0.65rem', color: '#666', marginTop: 2 }}>
+          Paste any job post. Get your rate, hours, and a ready-to-send proposal
+        </div>
+      </div>
     </div>
   );
 }
 
+// ═══════════════════════════════════════════════════════════════════════
+// CONSTANTS
+// ═══════════════════════════════════════════════════════════════════════
+const LEVELS = [
+  { label: 'Just starting', value: 'beginner' },
+  { label: '1–3 years',     value: 'mid'      },
+  { label: '3–5 years',     value: 'senior'   },
+  { label: '5+ years',      value: 'expert'   },
+];
+
+function ComplexityBadge({ c }) {
+  const map = { Low: ['#15803d','#dcfce7'], Medium: ['#b45309','#fef9c3'], High: ['#b91c1c','#fee2e2'] };
+  const [fg, bg] = map[c] ?? ['#555','#f0f0f0'];
+  return (
+    <span style={{ display:'inline-block', padding:'2px 10px', fontSize:'0.68rem', fontWeight:600,
+      color:fg, backgroundColor:bg, border:`1px solid ${fg}30`, borderRadius:2 }}>
+      {c}
+    </span>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// INPUT FORM
+// ═══════════════════════════════════════════════════════════════════════
+function InputForm({ jobDesc, setJobDesc, level, setLevel, onAnalyze, loading, error }) {
+  return (
+    <div style={{ position:'relative', zIndex:10, padding:'2rem', maxWidth:'580px' }}>
+
+      <Logo />
+
+      <h2 style={{
+        fontSize: 'clamp(2.8rem, 6vw, 4.8rem)',
+        fontWeight: 900,
+        lineHeight: 1.05,
+        letterSpacing: '-0.03em',
+        color: '#000',
+        margin: '3rem 0 2rem',
+      }}>
+        Know your<br />worth.
+      </h2>
+
+      {/* Textarea */}
+      <textarea
+        rows={6}
+        value={jobDesc}
+        onChange={e => setJobDesc(e.target.value)}
+        disabled={loading}
+        placeholder="Paste the job description here..."
+        style={{
+          width:'100%', boxSizing:'border-box',
+          padding:'1rem', border:'1px solid #000',
+          backgroundColor:'rgba(255,255,255,0.88)',
+          fontSize:'0.88rem', color:'#111',
+          resize:'none', outline:'none',
+          fontFamily:'inherit', lineHeight:1.6,
+        }}
+      />
+
+      {/* Experience pills */}
+      <div style={{ display:'flex', flexWrap:'wrap', gap:'0.5rem', marginTop:'1rem' }}>
+        {LEVELS.map(({ label, value }) => (
+          <button
+            key={value}
+            onClick={() => setLevel(value)}
+            style={{
+              padding:'0.4rem 1.1rem',
+              border:`1px solid ${level === value ? '#000' : '#aaa'}`,
+              backgroundColor: level === value ? '#000' : 'transparent',
+              color: level === value ? '#fff' : '#444',
+              fontSize:'0.8rem', cursor:'pointer',
+              fontFamily:'inherit', borderRadius:0,
+              transition:'all 0.12s',
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {/* Analyze button */}
+      <button
+        onClick={onAnalyze}
+        disabled={!jobDesc.trim() || loading}
+        style={{
+          marginTop:'1.25rem',
+          padding:'0.85rem 2.2rem',
+          backgroundColor: jobDesc.trim() ? '#000' : '#888',
+          color:'#fff', border:'none',
+          fontSize:'0.88rem', fontWeight:700,
+          cursor: jobDesc.trim() ? 'pointer' : 'not-allowed',
+          fontFamily:'inherit',
+          display:'flex', alignItems:'center', gap:'0.55rem',
+          letterSpacing:'0.02em',
+          transition:'background 0.15s',
+        }}
+      >
+        {loading ? (
+          <>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none"
+              style={{ animation:'spin 0.9s linear infinite', flexShrink:0 }}>
+              <circle cx="12" cy="12" r="10" stroke="white" strokeWidth="3" strokeOpacity="0.25"/>
+              <path d="M12 2a10 10 0 0 1 10 10" stroke="white" strokeWidth="3" strokeLinecap="round"/>
+            </svg>
+            Analyzing…
+          </>
+        ) : 'Analyze this project →'}
+      </button>
+
+      {error && (
+        <div style={{
+          marginTop:'1rem', padding:'0.75rem 1rem',
+          border:'1px solid #dc2626', backgroundColor:'#fef2f2',
+          color:'#dc2626', fontSize:'0.83rem',
+        }}>
+          {error}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// RESULTS LAYOUT  (matches picture 3)
+// ═══════════════════════════════════════════════════════════════════════
+function ResultsView({ result, onReset, copied, onCopy, visible }) {
+
+  const card = (delay, extra = {}) => ({
+    backgroundColor: '#fff',
+    border: '1px solid rgba(0,0,0,0.09)',
+    padding: '1.4rem',
+    opacity: visible ? 1 : 0,
+    transform: visible ? 'translateY(0)' : 'translateY(18px)',
+    transition: `opacity 0.45s ease ${delay}ms, transform 0.45s ease ${delay}ms`,
+    ...extra,
+  });
+
+  return (
+    <div style={{
+      position:'relative', zIndex:20,
+      padding:'2rem',
+      minHeight:'100vh',
+      backgroundColor:'#E9E9E9',
+    }}>
+      <Logo />
+
+      <div style={{
+        display:'grid',
+        gridTemplateColumns:'1fr 1fr',
+        gap:'1.25rem',
+        marginTop:'2rem',
+      }}>
+
+        {/* ── LEFT COLUMN ── */}
+        <div style={{ display:'flex', flexDirection:'column', gap:'1rem' }}>
+
+          {/* Overview card */}
+          <div style={card(80)}>
+            <div style={{ fontSize:'0.6rem', letterSpacing:'0.12em', textTransform:'uppercase', color:'#999', marginBottom:'0.4rem' }}>
+              Project Type
+            </div>
+            <div style={{ fontSize:'1.15rem', fontWeight:800, color:'#000', marginBottom:'0.7rem', letterSpacing:'-0.01em' }}>
+              {result.projectType}
+            </div>
+            <div style={{ display:'flex', alignItems:'center', gap:'0.45rem', flexWrap:'wrap' }}>
+              <ComplexityBadge c={result.complexity} />
+              {result.skills?.map(s => (
+                <span key={s} style={{
+                  fontSize:'0.68rem', padding:'2px 8px',
+                  backgroundColor:'#f2f2f2', border:'1px solid #e0e0e0', color:'#444',
+                }}>
+                  {s}
+                </span>
+              ))}
+            </div>
+          </div>
+
+          {/* 3 stat cards in a row */}
+          <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr 1fr', gap:'0.75rem' }}>
+            {[
+              { label:'Est. Hours', main:`${result.estimatedHours.min}–${result.estimatedHours.max}`, sub:' hrs', delay:160 },
+              { label:'Hourly Rate', main:`$${result.hourlyRate}`, sub:'/hr', delay:220, bold:true },
+              { label:'Total',       main:`$${result.totalMin.toLocaleString()}`, sub:`–$${result.totalMax.toLocaleString()}`, delay:280 },
+            ].map(({ label, main, sub, delay, bold }) => (
+              <div key={label} style={card(delay, { textAlign:'center', padding:'1.1rem 0.6rem' })}>
+                <div style={{ fontSize:'0.58rem', letterSpacing:'0.1em', textTransform:'uppercase', color:'#aaa', marginBottom:'0.3rem' }}>
+                  {label}
+                </div>
+                <div style={{ fontWeight:800, fontSize:'1.05rem', color:'#000', letterSpacing:'-0.01em' }}>
+                  {main}
+                  <span style={{ fontSize:'0.72rem', fontWeight:400, color: bold ? '#555' : '#777' }}>{sub}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Red flags (if any) */}
+          {result.redFlags?.length > 0 && (
+            <div style={card(340, { backgroundColor:'#fffbeb', border:'1px solid #fbbf24', padding:'1rem 1.25rem' })}>
+              <div style={{ fontSize:'0.72rem', fontWeight:700, color:'#92400e', marginBottom:'0.5rem' }}>
+                ⚠ Watch out
+              </div>
+              <ul style={{ margin:0, paddingLeft:'1.1rem' }}>
+                {result.redFlags.map((f, i) => (
+                  <li key={i} style={{ fontSize:'0.78rem', color:'#92400e', marginBottom:'0.3rem', lineHeight:1.5 }}>{f}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+
+        {/* ── RIGHT COLUMN ── */}
+        <div style={{ display:'flex', flexDirection:'column', gap:'1rem' }}>
+
+          {/* Proposal card — grows to fill available height */}
+          <div style={card(140, { flexGrow:1, display:'flex', flexDirection:'column' })}>
+            <div style={{ fontSize:'0.6rem', letterSpacing:'0.12em', textTransform:'uppercase', color:'#999', marginBottom:'0.75rem' }}>
+              Ready-to-send proposal
+            </div>
+            <div style={{
+              flexGrow:1,
+              fontSize:'0.83rem', color:'#333', lineHeight:1.75,
+              whiteSpace:'pre-wrap',
+              backgroundColor:'#f7f7f7',
+              border:'1px solid #ebebeb',
+              padding:'1rem',
+              overflowY:'auto',
+              maxHeight:'420px',
+            }}>
+              {result.proposal}
+            </div>
+          </div>
+
+          {/* Action buttons */}
+          <div style={{
+            display:'flex', gap:'0.75rem',
+            opacity: visible ? 1 : 0,
+            transform: visible ? 'translateY(0)' : 'translateY(18px)',
+            transition:'opacity 0.45s ease 380ms, transform 0.45s ease 380ms',
+          }}>
+            <button
+              onClick={onCopy}
+              style={{
+                flex:1, padding:'0.85rem',
+                backgroundColor: copied ? '#15803d' : '#000',
+                color:'#fff', border:'none',
+                fontSize:'0.85rem', fontWeight:700,
+                cursor:'pointer', fontFamily:'inherit',
+                letterSpacing:'0.01em',
+                transition:'background-color 0.2s',
+              }}
+            >
+              {copied ? 'Copied ✓' : 'Copy proposal'}
+            </button>
+            <button
+              onClick={onReset}
+              style={{
+                flex:1, padding:'0.85rem',
+                backgroundColor:'transparent',
+                color:'#000', border:'1px solid #000',
+                fontSize:'0.85rem', fontWeight:600,
+                cursor:'pointer', fontFamily:'inherit',
+                letterSpacing:'0.01em',
+              }}
+            >
+              ← Edit / Re-analyze
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// APP
+// ═══════════════════════════════════════════════════════════════════════
 export default function App() {
-  const [jobDescription, setJobDescription] = useState('');
-  const [experienceLevel, setExperienceLevel] = useState('mid');
-  const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState(null);
-  const [error, setError] = useState(null);
-  const [copied, setCopied] = useState(false);
+  // phases: idle → loading → dissolving → results
+  const [phase,   setPhase]   = useState('idle');
+  const [jobDesc, setJobDesc] = useState('');
+  const [level,   setLevel]   = useState('mid');
+  const [result,  setResult]  = useState(null);
+  const [error,   setError]   = useState(null);
+  const [copied,  setCopied]  = useState(false);
 
-  const handleAnalyze = async () => {
-    if (!jobDescription.trim()) return;
-    setLoading(true);
+  const analyze = async () => {
+    if (!jobDesc.trim()) return;
+    setPhase('loading');
     setError(null);
-    setResult(null);
-
     try {
-      const res = await fetch('/api/analyze', {
-        method: 'POST',
+      const res  = await fetch('/api/analyze', {
+        method:  'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ jobDescription, experienceLevel }),
+        body:    JSON.stringify({ jobDescription: jobDesc, experienceLevel: level }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Analysis failed. Please try again.');
+      if (!res.ok) throw new Error(data.error || 'Analysis failed.');
       setResult(data);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
+      setPhase('dissolving');
+      // cubes finish dissolving → switch to results layer
+      setTimeout(() => setPhase('results'), 1150);
+    } catch (e) {
+      setError(e.message);
+      setPhase('idle');
     }
   };
 
-  const handleCopy = () => {
+  const reset = () => {
+    setPhase('idle');
+    setResult(null);
+    setError(null);
+    setCopied(false);
+  };
+
+  const copy = () => {
     navigator.clipboard.writeText(result.proposal);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const handleReset = () => {
-    setResult(null);
-    setError(null);
-    setCopied(false);
-    // job description and experience level intentionally kept so the user
-    // can just switch the level and re-analyze without re-pasting
-  };
-
   return (
-    <div className="min-h-screen bg-gray-50">
-      {/* Header */}
-      <header className="bg-white border-b border-gray-200 sticky top-0 z-10">
-        <div className="max-w-2xl mx-auto px-4 py-5 flex items-center gap-3">
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight text-gray-900">
-              <span style={{ color: ACCENT }}>Freelance</span>IQ
-            </h1>
-            <p className="text-sm text-gray-400 leading-tight">
-              Paste any job post. Get your rate, hours, and a ready-to-send proposal.
-            </p>
-          </div>
+    <div style={{ minHeight:'100vh', backgroundColor:'#E9E9E9', fontFamily:'-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif', position:'relative', overflow:'hidden' }}>
+
+      {/* ── Pixel grid canvas (always mounted, animates on phase) ── */}
+      <PixelCanvas phase={phase} />
+
+      {/* ── Input / Loading view ── */}
+      {(phase === 'idle' || phase === 'loading' || phase === 'dissolving') && (
+        <div style={{
+          opacity:    phase === 'dissolving' ? 0 : 1,
+          transition: 'opacity 0.55s ease',
+        }}>
+          <InputForm
+            jobDesc={jobDesc}  setJobDesc={setJobDesc}
+            level={level}      setLevel={setLevel}
+            onAnalyze={analyze}
+            loading={phase === 'loading'}
+            error={error}
+          />
         </div>
-      </header>
+      )}
 
-      <main className="max-w-2xl mx-auto px-4 py-8 space-y-5">
+      {/* ── Results view (rendered once cubes start dissolving) ── */}
+      {(phase === 'dissolving' || phase === 'results') && result && (
+        <ResultsView
+          result={result}
+          onReset={reset}
+          copied={copied}
+          onCopy={copy}
+          visible={phase === 'results'}
+        />
+      )}
 
-        {/* Input Card */}
-        {!result && (
-          <div className="bg-white rounded-2xl shadow-sm border border-gray-200 p-6 space-y-5">
-            <div>
-              <label className="block text-sm font-semibold text-gray-700 mb-2">
-                Job Description
-              </label>
-              <textarea
-                rows={7}
-                className="w-full border border-gray-300 rounded-xl px-4 py-3 text-sm text-gray-800 placeholder-gray-400 focus:outline-none focus:ring-2 resize-none transition"
-                style={{ '--tw-ring-color': ACCENT }}
-                placeholder="Paste the job description here..."
-                value={jobDescription}
-                onChange={(e) => setJobDescription(e.target.value)}
-                onFocus={(e) => (e.target.style.borderColor = ACCENT)}
-                onBlur={(e) => (e.target.style.borderColor = '')}
-              />
-            </div>
-
-            <div>
-              <label className="block text-sm font-semibold text-gray-700 mb-3">
-                Your Experience Level
-              </label>
-              <div className="flex flex-wrap gap-2">
-                {EXPERIENCE_LEVELS.map(({ label, value }) => {
-                  const active = experienceLevel === value;
-                  return (
-                    <button
-                      key={value}
-                      onClick={() => setExperienceLevel(value)}
-                      className="px-4 py-2 rounded-full text-sm font-medium border transition-all focus:outline-none"
-                      style={
-                        active
-                          ? { backgroundColor: ACCENT, borderColor: ACCENT, color: '#fff' }
-                          : { backgroundColor: '#fff', borderColor: '#d1d5db', color: '#374151' }
-                      }
-                    >
-                      {label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <button
-              onClick={handleAnalyze}
-              disabled={!jobDescription.trim() || loading}
-              className="w-full py-3.5 rounded-xl text-white font-semibold text-sm transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
-              style={{ backgroundColor: ACCENT }}
-            >
-              {loading ? (
-                <>
-                  <Spinner />
-                  Analyzing your project...
-                </>
-              ) : (
-                'Analyze this project →'
-              )}
-            </button>
-          </div>
-        )}
-
-        {/* Error State */}
-        {error && (
-          <div className="bg-red-50 border border-red-200 rounded-2xl p-4 flex items-start gap-3">
-            <span className="text-red-500 text-lg leading-none mt-0.5">✕</span>
-            <p className="text-red-700 text-sm">{error}</p>
-          </div>
-        )}
-
-        {/* Results */}
-        {result && (
-          <div className="space-y-4">
-
-            {/* Project Overview */}
-            <div className="bg-white rounded-2xl shadow-sm border border-gray-200 p-6">
-              <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
-                <div>
-                  <p className="text-xs font-medium text-gray-400 uppercase tracking-wide mb-1">Project Type</p>
-                  <h2 className="text-xl font-bold text-gray-900">{result.projectType}</h2>
-                </div>
-                <ComplexityBadge complexity={result.complexity} />
-              </div>
-              {result.skills && result.skills.length > 0 && (
-                <div className="flex flex-wrap gap-2">
-                  {result.skills.map((skill) => (
-                    <span
-                      key={skill}
-                      className="px-3 py-1 rounded-full text-xs font-medium"
-                      style={{ backgroundColor: '#EDE9FF', color: ACCENT }}
-                    >
-                      {skill}
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Stat Cards */}
-            <div className="grid grid-cols-3 gap-3">
-              <StatCard
-                label="Est. Hours"
-                value={`${result.estimatedHours.min}–${result.estimatedHours.max} hrs`}
-              />
-              <StatCard
-                label="Hourly Rate"
-                value={`$${result.hourlyRate}/hr`}
-                accent
-              />
-              <StatCard
-                label="Total to Quote"
-                value={`$${result.totalMin.toLocaleString()}–${result.totalMax.toLocaleString()}`}
-              />
-            </div>
-
-            {/* Red Flags */}
-            {result.redFlags && result.redFlags.length > 0 && (
-              <div className="bg-amber-50 border border-amber-200 rounded-2xl p-5">
-                <h3 className="font-semibold text-amber-800 flex items-center gap-2 mb-3 text-sm">
-                  <span className="text-base">⚠️</span> Watch out
-                </h3>
-                <ul className="space-y-2">
-                  {result.redFlags.map((flag, i) => (
-                    <li key={i} className="text-amber-800 text-sm flex items-start gap-2">
-                      <span className="mt-1 shrink-0 w-1.5 h-1.5 rounded-full bg-amber-500" />
-                      {flag}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
-            {/* Proposal */}
-            <div className="bg-white rounded-2xl shadow-sm border border-gray-200 p-6">
-              <h3 className="font-bold text-gray-900 mb-3 text-sm uppercase tracking-wide">
-                Ready-to-send proposal
-              </h3>
-              <div className="bg-gray-50 border border-gray-100 rounded-xl p-4 text-gray-700 text-sm leading-relaxed whitespace-pre-wrap">
-                {result.proposal}
-              </div>
-              <div className="flex flex-col sm:flex-row gap-3 mt-4">
-                <button
-                  onClick={handleCopy}
-                  className="flex-1 py-2.5 rounded-xl text-white text-sm font-semibold transition-all"
-                  style={{ backgroundColor: copied ? '#22c55e' : ACCENT }}
-                >
-                  {copied ? 'Copied ✓' : 'Copy proposal'}
-                </button>
-                <button
-                  onClick={handleReset}
-                  className="flex-1 py-2.5 rounded-xl text-sm font-semibold border border-gray-300 text-gray-700 hover:border-gray-400 transition-all bg-white"
-                >
-                  ← Edit / Re-analyze
-                </button>
-              </div>
-            </div>
-
-          </div>
-        )}
-      </main>
+      <style>{`
+        @keyframes spin { to { transform: rotate(360deg); } }
+        * { box-sizing: border-box; }
+        ::-webkit-scrollbar { width: 4px; }
+        ::-webkit-scrollbar-thumb { background: #ccc; }
+      `}</style>
     </div>
   );
 }
