@@ -1,0 +1,13 @@
+{
+  "name": "freelanceiq",
+  "version": "1.0.0",
+  "description": "Freelancer rate estimator powered by Claude AI",
+  "scripts": {
+    "dev": "concurrently \"npm run server\" \"npm run client\"",
+    "server": "node server/index.js",
+    "client": "npm --prefix client run dev"
+  },
+  "dependencies": {
+    "concurrently": "^8.2.2"
+  }
+}
